@@ -1,4 +1,4 @@
-"""Model evaluation metrics and confusion matrix visualization."""
+"""Model evaluation, calibration metrics, and confusion matrix plots."""
 
 from __future__ import annotations
 
@@ -46,6 +46,49 @@ def _compute_roc_auc(
         return None
 
 
+def compute_ece(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    n_bins: int = 10,
+) -> float:
+    """Compute top-label Expected Calibration Error (ECE) over equal bins."""
+    confidences = y_prob.max(axis=1)
+    predictions = y_prob.argmax(axis=1)
+    accuracies = (predictions == y_true).astype(np.float64)
+    bin_edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    n_total = len(y_true)
+    for idx in range(n_bins):
+        low, high = bin_edges[idx], bin_edges[idx + 1]
+        if idx == 0:
+            mask = (confidences >= low) & (confidences <= high)
+        else:
+            mask = (confidences > low) & (confidences <= high)
+        count = int(mask.sum())
+        if count > 0:
+            bin_acc = float(accuracies[mask].mean())
+            bin_conf = float(confidences[mask].mean())
+            ece += (count / n_total) * abs(bin_acc - bin_conf)
+    return float(min(1.0, max(0.0, ece)))
+
+
+def compute_multiclass_brier(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    num_classes: int,
+) -> float:
+    """Compute multiclass Brier score (mean squared probability error)."""
+    one_hot = np.eye(num_classes, dtype=np.float64)[y_true]
+    return float(np.mean(np.sum((y_prob - one_hot) ** 2, axis=1)))
+
+
+def compute_mean_entropy(y_prob: np.ndarray) -> float:
+    """Compute mean predictive Shannon entropy in nats."""
+    clipped = np.clip(y_prob, 1e-12, 1.0)
+    entropies = -np.sum(clipped * np.log(clipped), axis=1)
+    return float(np.mean(entropies))
+
+
 def evaluate_model(
     model: torch.nn.Module,
     dataloader: DataLoader[Any],
@@ -84,17 +127,26 @@ def evaluate_model(
 
     label_indices = list(range(len(class_names)))
     accuracy = float(accuracy_score(y_true, y_pred))
-    precision, recall, per_class_f1, _ = precision_recall_fscore_support(
+    precision, recall, per_class_f1, support = precision_recall_fscore_support(
         y_true,
         y_pred,
         labels=label_indices,
         average=None,
         zero_division=0,
     )
+    total_support = int(np.sum(support))
+    weighted_f1 = (
+        float(np.sum(per_class_f1 * support) / total_support)
+        if total_support > 0
+        else 0.0
+    )
     macro_precision = float(np.mean(precision))
     macro_recall = float(np.mean(recall))
     macro_f1 = float(np.mean(per_class_f1))
     macro_roc_auc = _compute_roc_auc(y_true, y_prob, len(class_names))
+    ece = compute_ece(y_true, y_prob)
+    brier_score = compute_multiclass_brier(y_true, y_prob, len(class_names))
+    mean_entropy = compute_mean_entropy(y_prob)
     cm = confusion_matrix(y_true, y_pred, labels=label_indices).tolist()
 
     return EvaluationReport(
@@ -104,9 +156,16 @@ def evaluate_model(
         macro_precision=macro_precision,
         macro_recall=macro_recall,
         macro_f1=macro_f1,
+        weighted_f1=weighted_f1,
         macro_roc_auc=macro_roc_auc,
+        ece=ece,
+        brier_score=brier_score,
+        mean_entropy=mean_entropy,
         per_class_f1={
             name: float(score) for name, score in zip(class_names, per_class_f1)
+        },
+        per_class_support={
+            name: int(cnt) for name, cnt in zip(class_names, support)
         },
         confusion_matrix=cm,
         num_samples=len(y_true),
@@ -117,15 +176,26 @@ def save_confusion_matrix(
     cm: list[list[int]],
     class_names: list[str],
     output_path: Path,
+    normalize: bool = False,
 ) -> Path:
     """Render and save a labeled confusion matrix PNG."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    matrix = np.asarray(cm, dtype=np.float64 if normalize else np.int64)
+    if normalize:
+        row_sums = matrix.sum(axis=1, keepdims=True)
+        matrix = np.divide(
+            matrix,
+            row_sums,
+            out=np.zeros_like(matrix),
+            where=row_sums > 0,
+        )
+
     fig_size = max(5, min(14, len(class_names) + 3))
     fig, ax = plt.subplots(figsize=(fig_size, fig_size * 0.8))
     sns.heatmap(
-        np.asarray(cm),
+        matrix,
         annot=len(class_names) <= 15,
-        fmt="d",
+        fmt=".2f" if normalize else "d",
         cmap="Blues",
         xticklabels=class_names,
         yticklabels=class_names,
@@ -133,7 +203,9 @@ def save_confusion_matrix(
     )
     ax.set_xlabel("Predicted Label")
     ax.set_ylabel("True Label")
-    ax.set_title("Confusion Matrix")
+    ax.set_title(
+        "Normalized Confusion Matrix" if normalize else "Confusion Matrix"
+    )
     plt.setp(ax.get_xticklabels(), rotation=45, ha="right")
     fig.tight_layout()
     fig.savefig(output_path, dpi=150)

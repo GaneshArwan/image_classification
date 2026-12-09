@@ -30,6 +30,7 @@ from src.schemas import (
     ArchitectureName,
     CheckpointMetadata,
     EvaluationReport,
+    ImageStats,
     PredictionItem,
     PredictionResult,
     TrainConfig,
@@ -177,12 +178,39 @@ def predict_with_gradcam(
         for prob, idx in zip(top_probs, top_indices)
     ]
 
+    probs_np = np.clip(probs.numpy().astype(np.float64), 1e-12, 1.0)
+    entropy = float(-np.sum(probs_np * np.log(probs_np)))
+    max_entropy = math.log(len(class_names))
+    normalized_entropy = (
+        float(min(1.0, max(0.0, entropy / max_entropy)))
+        if max_entropy > 0.0
+        else 0.0
+    )
+    sorted_probs = torch.sort(probs, descending=True).values
+    margin = (
+        float(sorted_probs[0] - sorted_probs[1])
+        if len(sorted_probs) >= 2
+        else float(sorted_probs[0])
+    )
+    rgb_arr = np.asarray(image.convert("RGB"), dtype=np.float32)
+    mean_rgb = tuple(round(float(v), 1) for v in rgb_arr.mean(axis=(0, 1)))
+    std_rgb = tuple(round(float(v), 1) for v in rgb_arr.std(axis=(0, 1)))
+
     top_item = items[0]
     result = PredictionResult(
         predictions=items,
         top_label=top_item.label,
         top_probability=top_item.probability,
+        confidence_margin=min(1.0, max(0.0, margin)),
+        entropy=max(0.0, entropy),
+        normalized_entropy=normalized_entropy,
         low_confidence=top_item.probability < LOW_CONFIDENCE_THRESHOLD,
+        image_stats=ImageStats(
+            width=image.width,
+            height=image.height,
+            mean_rgb=mean_rgb,  # type: ignore[arg-type]
+            std_rgb=std_rgb,  # type: ignore[arg-type]
+        ),
     )
 
     target_layer = get_target_conv_layer(model, architecture)
@@ -303,7 +331,10 @@ def train_single_run(
             aug=report.augmented,
             acc=translator.pct(report.accuracy),
             f1=translator.dec(report.macro_f1),
+            wf1=translator.dec(report.weighted_f1),
             auc=auc_str,
+            ece=translator.dec(report.ece),
+            brier=translator.dec(report.brier_score),
             samples=report.num_samples,
         )
     )

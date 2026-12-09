@@ -148,6 +148,15 @@ class CheckpointMetadata(BaseModel):
         return value
 
 
+class ImageStats(BaseModel):
+    """Basic spatial and color summary of an input RGB image."""
+
+    width: int = Field(ge=1)
+    height: int = Field(ge=1)
+    mean_rgb: tuple[float, float, float]
+    std_rgb: tuple[float, float, float]
+
+
 class PredictionItem(BaseModel):
     """Single class prediction with probability."""
 
@@ -156,16 +165,20 @@ class PredictionItem(BaseModel):
 
 
 class PredictionResult(BaseModel):
-    """Top-K inference result with low-confidence guardrail."""
+    """Top-K inference result with uncertainty and low-confidence guardrails."""
 
     predictions: list[PredictionItem] = Field(min_length=1)
     top_label: str = Field(min_length=1)
     top_probability: float = Field(ge=0.0, le=1.0)
+    confidence_margin: float = Field(default=0.0, ge=0.0, le=1.0)
+    entropy: float = Field(default=0.0, ge=0.0)
+    normalized_entropy: float = Field(default=0.0, ge=0.0, le=1.0)
     low_confidence: bool = False
+    image_stats: ImageStats | None = None
 
 
 class EvaluationReport(BaseModel):
-    """Aggregated test-set evaluation metrics."""
+    """Aggregated test-set evaluation and calibration metrics."""
 
     architecture: str = Field(min_length=1)
     augmented: bool
@@ -173,7 +186,12 @@ class EvaluationReport(BaseModel):
     macro_precision: float = Field(ge=0.0, le=1.0)
     macro_recall: float = Field(ge=0.0, le=1.0)
     macro_f1: float = Field(ge=0.0, le=1.0)
+    weighted_f1: float = Field(default=0.0, ge=0.0, le=1.0)
     macro_roc_auc: float | None = Field(default=None, ge=0.0, le=1.0)
+    ece: float = Field(default=0.0, ge=0.0, le=1.0)
+    brier_score: float = Field(default=0.0, ge=0.0, le=2.0)
+    mean_entropy: float = Field(default=0.0, ge=0.0)
     per_class_f1: dict[str, float]
+    per_class_support: dict[str, int] = Field(default_factory=dict)
     confusion_matrix: list[list[int]]
     num_samples: int = Field(ge=1)

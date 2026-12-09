@@ -10,7 +10,7 @@ import pytest
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
-from app import _resolve_model
+from app import _generate_sample_leaf, _resolve_model
 from src.data import generate_synthetic_leaf_dataset, load_dataloaders
 from src.evaluate import evaluate_model
 from src.i18n import Translator
@@ -86,13 +86,18 @@ def test_end_to_end_training_and_safe_reload(tmp_path: Path) -> None:
     )
     report = train_single_run(cfg, Translator("en"))
     assert 0.0 <= report.accuracy <= 1.0
+    assert 0.0 <= report.weighted_f1 <= 1.0
+    assert 0.0 <= report.ece <= 1.0
+    assert 0.0 <= report.brier_score <= 2.0
+    assert report.mean_entropy >= 0.0
+    assert sum(report.per_class_support.values()) == report.num_samples
     assert report.num_samples == len(test_loader.dataset)  # type: ignore[arg-type]
 
     ckpt_dir = out_dir / "baseline_cnn_aug"
     model, meta = load_checkpoint_safely(ckpt_dir, torch.device("cpu"))
     assert meta.architecture == "baseline_cnn"
 
-    sample_img = Image.new("RGB", (64, 64), color=(35, 160, 50))
+    sample_img = _generate_sample_leaf("Tomato_Healthy", image_size=64)
     pred, cam_img = predict_with_gradcam(
         model=model,
         architecture="baseline_cnn",
@@ -102,6 +107,10 @@ def test_end_to_end_training_and_safe_reload(tmp_path: Path) -> None:
         device=torch.device("cpu"),
     )
     assert len(pred.predictions) == 3
+    assert 0.0 <= pred.confidence_margin <= 1.0
+    assert 0.0 <= pred.normalized_entropy <= 1.0
+    assert pred.image_stats is not None
+    assert pred.image_stats.width == 64
     assert cam_img.size == (64, 64)
 
     # Tampered metadata fails Pydantic validation.
