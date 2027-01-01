@@ -8,6 +8,6 @@ scikit-learn>=1.2.0
 matplotlib>=3.7.0
 seaborn>=0.13.2
 pydantic>=2.14.4
-Babel>=2.18.0
+Babel>=2.19.0
 streamlit>=1.40.0
 nbformat>=5.11.1
