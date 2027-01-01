@@ -2,7 +2,7 @@
 torch>=2.0.0
 torchvision>=0.15.0
 Pillow>=13.0.0
-numpy>=1.24.0
+numpy>=2.6.0
 pandas>=2.0.0
 scikit-learn>=1.2.0
 matplotlib>=3.7.0
